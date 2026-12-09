@@ -6,12 +6,24 @@ export type Weather = {
   isForecast: boolean;
 };
 
+export type DayWeather = Weather & { date: string };
+
 type Place = {
   latitude: number;
   longitude: number;
   admin1?: string;
   country?: string;
 };
+
+type Daily = {
+  time: string[];
+  temperature_2m_max: (number | null)[];
+  temperature_2m_min: (number | null)[];
+  weather_code: (number | null)[];
+  precipitation_probability_max?: (number | null)[];
+};
+
+const FORECAST_DAYS = 15;
 
 function describe(code: number): string {
   if (code === 0) return "Clear skies";
@@ -24,6 +36,41 @@ function describe(code: number): string {
   if (code <= 86) return "Snow showers";
   return "Thunderstorms";
 }
+
+// ---------- Dates ----------
+
+function toDate(date: string): Date {
+  return new Date(`${date}T00:00:00`);
+}
+
+function toDateString(d: Date): string {
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${month}-${day}`;
+}
+
+function addDays(date: string, days: number): string {
+  const d = toDate(date);
+  d.setDate(d.getDate() + days);
+  return toDateString(d);
+}
+
+function lastYear(date: string): string {
+  const shifted = `${Number(date.slice(0, 4)) - 1}${date.slice(4)}`;
+  return shifted.endsWith("-02-29") ? shifted.replace("-02-29", "-02-28") : shifted;
+}
+
+export function datesBetween(start: string, end: string, max = 10): string[] {
+  const dates: string[] = [];
+  let current = start;
+  while (current <= end && dates.length < max) {
+    dates.push(current);
+    current = addDays(current, 1);
+  }
+  return dates;
+}
+
+// ---------- Open-Meteo ----------
 
 async function findCity(city: string): Promise<Place | null> {
   const [name, region] = city.split(",").map((part) => part.trim());
@@ -42,42 +89,87 @@ async function findCity(city: string): Promise<Place | null> {
   return results[0];
 }
 
-export async function getWeather(city?: string, date?: string): Promise<Weather | null> {
-  if (!city || !date) return null;
+async function fetchDaily(
+  place: Place,
+  kind: "forecast" | "archive",
+  start: string,
+  end: string
+): Promise<Daily | null> {
+  const location = `latitude=${place.latitude}&longitude=${place.longitude}`;
+  const settings = "temperature_unit=fahrenheit&timezone=auto";
+  const url =
+    kind === "forecast"
+      ? `https://api.open-meteo.com/v1/forecast?${location}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&${settings}&start_date=${start}&end_date=${end}`
+      : `https://archive-api.open-meteo.com/v1/archive?${location}&daily=temperature_2m_max,temperature_2m_min,weather_code&${settings}&start_date=${start}&end_date=${end}`;
+  const data = await (await fetch(url)).json();
+  return data.daily ?? null;
+}
+
+function toWeather(daily: Daily, i: number, isForecast: boolean): Weather | null {
+  const high = daily.temperature_2m_max?.[i];
+  const low = daily.temperature_2m_min?.[i];
+  if (high == null || low == null) return null;
+  return {
+    high: Math.round(high),
+    low: Math.round(low),
+    description: describe(daily.weather_code?.[i] ?? 0),
+    rainChance: isForecast ? daily.precipitation_probability_max?.[i] ?? undefined : undefined,
+    isForecast,
+  };
+}
+
+// ---------- What the rest of the app uses ----------
+
+export async function getTripWeather(city?: string, start?: string, end?: string): Promise<DayWeather[]> {
+  if (!city || !start || !end) return [];
 
   try {
     const place = await findCity(city);
-    if (!place) return null;
+    if (!place) return [];
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const eventDay = new Date(`${date}T00:00:00`);
-    const daysAway = Math.round((eventDay.getTime() - today.getTime()) / 86400000);
-    const isForecast = daysAway >= 0 && daysAway <= 15;
+    const dates = datesBetween(start, end);
+    if (dates.length === 0) return [];
 
-    const location = `latitude=${place.latitude}&longitude=${place.longitude}`;
-    const settings = "temperature_unit=fahrenheit&timezone=auto";
-    let url: string;
+    const today = toDateString(new Date());
+    const lastForecastDay = addDays(today, FORECAST_DAYS);
+    const forecastDates = dates.filter((d) => d >= today && d <= lastForecastDay);
+    const archiveDates = dates.filter((d) => !forecastDates.includes(d));
+    const byDate = new Map<string, Weather>();
 
-    if (isForecast) {
-      url = `https://api.open-meteo.com/v1/forecast?${location}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&${settings}&start_date=${date}&end_date=${date}`;
-    } else {
-      const lastYear = `${Number(date.slice(0, 4)) - 1}${date.slice(4)}`;
-      url = `https://archive-api.open-meteo.com/v1/archive?${location}&daily=temperature_2m_max,temperature_2m_min,weather_code&${settings}&start_date=${lastYear}&end_date=${lastYear}`;
+    if (forecastDates.length > 0) {
+      const daily = await fetchDaily(place, "forecast", forecastDates[0], forecastDates[forecastDates.length - 1]);
+      daily?.time.forEach((d, i) => {
+        const weather = toWeather(daily, i, true);
+        if (weather) byDate.set(d, weather);
+      });
     }
 
-    const daily = (await (await fetch(url)).json()).daily;
-    if (!daily) return null;
+    if (archiveDates.length > 0) {
+      const shifted = archiveDates.map(lastYear);
+      const daily = await fetchDaily(place, "archive", shifted[0], shifted[shifted.length - 1]);
+      if (daily) {
+        archiveDates.forEach((d, idx) => {
+          const i = daily.time.indexOf(shifted[idx]);
+          const weather = i >= 0 ? toWeather(daily, i, false) : null;
+          if (weather) byDate.set(d, weather);
+        });
+      }
+    }
 
-    return {
-      high: Math.round(daily.temperature_2m_max[0]),
-      low: Math.round(daily.temperature_2m_min[0]),
-      description: describe(daily.weather_code[0]),
-      rainChance: isForecast ? daily.precipitation_probability_max?.[0] : undefined,
-      isForecast,
-    };
+    return dates.flatMap((d) => {
+      const weather = byDate.get(d);
+      return weather ? [{ ...weather, date: d }] : [];
+    });
   } catch (error) {
     console.error("Weather lookup failed:", error);
-    return null;
+    return [];
   }
+}
+
+export async function getWeather(city?: string, date?: string): Promise<Weather | null> {
+  if (!city || !date) return null;
+  const [day] = await getTripWeather(city, date, date);
+  if (!day) return null;
+  const { date: _date, ...weather } = day;
+  return weather;
 }

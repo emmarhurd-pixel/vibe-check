@@ -5,11 +5,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { getOutfit, type SavedOutfit } from "../../saved-outfits";
 import { formatDate, sortLightToDark } from "../../format";
+import { pinterestSearchUrl, shopLinks } from "../../shop-links";
 import ColorStory from "../../ColorStory";
-
-function pinterestSearchUrl(query: string) {
-  return `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`;
-}
 
 export default function SavedLook() {
   const { id } = useParams<{ id: string }>();
@@ -43,6 +40,10 @@ export default function SavedLook() {
 
   const palette = sortLightToDark(outfit.palette);
   const faintBorder = `color-mix(in srgb, ${outfit.text} 25%, transparent)`;
+  const hairline = `color-mix(in srgb, ${outfit.text} 20%, transparent)`;
+
+  // Closet outfits (everyday or trip) are saved without search terms
+  const ownClothes = outfit.searches.length === 0 && ["Casual day", "Trip"].includes(outfit.eventType);
 
   const rebuild = new URLSearchParams();
   for (const [key, value] of Object.entries({
@@ -57,11 +58,15 @@ export default function SavedLook() {
     if (value) rebuild.set(key, value);
   }
 
+  const rebuildHref =
+    outfit.eventType === "Trip"
+      ? null
+      : outfit.eventType === "Casual day" && ownClothes
+        ? `/closet-outfit?${rebuild}`
+        : `/results?${rebuild}`;
+
   return (
-    <div
-      className="min-h-screen"
-      style={{ backgroundColor: outfit.background, color: outfit.text }}
-    >
+    <div className="min-h-screen" style={{ backgroundColor: outfit.background, color: outfit.text }}>
       <main className="mx-auto max-w-md p-6">
         <Link href="/outfits" className="text-sm underline">
           ← My outfits
@@ -77,73 +82,69 @@ export default function SavedLook() {
         </p>
 
         {palette.length > 0 && (
-          <>
-            <h2 className="mt-8 text-xl font-semibold">Color palette</h2>
+          <section className="mt-8">
+            <p className="text-[10px] uppercase tracking-[0.25em] opacity-60">The palette</p>
             <div
-              className="mt-3 flex overflow-hidden rounded-lg border"
-              style={{ borderColor: outfit.text }}
+              className="mt-3 flex h-36 overflow-hidden rounded-xl"
+              style={{ border: `1px solid ${hairline}` }}
             >
               {palette.map((color) => (
-                <div
-                  key={color}
-                  className="h-16 flex-1"
-                  style={{ backgroundColor: color }}
-                  title={color}
-                />
+                <div key={color} className="flex-1" style={{ backgroundColor: color }} title={color} />
               ))}
             </div>
-            <div className="mt-1 flex">
+            <div className="mt-2 flex">
               {palette.map((color) => (
-                <span key={color} className="flex-1 text-center text-[10px] uppercase opacity-70">
+                <span
+                  key={color}
+                  className="flex-1 text-center text-[10px] uppercase tracking-widest opacity-60"
+                >
                   {color}
                 </span>
               ))}
             </div>
-          </>
+          </section>
         )}
 
-        <div className="mt-8 rounded-lg border-2 p-4" style={{ borderColor: outfit.accent }}>
+        <div className="mt-8 rounded-xl border-2 p-4" style={{ borderColor: outfit.accent }}>
           <h2 className="text-lg font-semibold">Your outfit</h2>
           <div className="mt-4">
             <ColorStory pieces={outfit.pieces} text={outfit.text} />
           </div>
-          <ul className="mt-5 space-y-2 text-sm">
+          <ul className="mt-5 space-y-3 text-sm">
             {outfit.pieces.map((piece) => (
-              <li key={piece.name} className="flex items-center gap-3">
+              <li key={piece.name} className="flex items-start gap-3">
                 <span
-                  className="h-3 w-3 shrink-0 rounded-full border"
+                  className="mt-1 h-3 w-3 shrink-0 rounded-full border"
                   style={{ backgroundColor: piece.color, borderColor: faintBorder }}
                 />
-                <span className="flex-1">{piece.name}</span>
-                <a
-                  href={pinterestSearchUrl(piece.name)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="shrink-0 underline"
-                  style={{ color: outfit.accent }}
-                >
-                  Pinterest ↗
-                </a>
+                <div className="flex-1">
+                  <p>{piece.name}</p>
+                  {!ownClothes && (
+                    <p className="mt-0.5 flex flex-wrap gap-x-3 text-xs">
+                      {shopLinks(piece.name).map((link) => (
+                        <a
+                          key={link.label}
+                          href={link.href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline"
+                          style={{ color: outfit.accent }}
+                        >
+                          {link.label} ↗
+                        </a>
+                      ))}
+                    </p>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
         </div>
 
-        {outfit.items.length > 0 && (
-          <>
-            <h2 className="mt-8 text-xl font-semibold">Outfit checklist</h2>
-            <ul className="mt-3 list-disc space-y-1 pl-5">
-              {outfit.items.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </>
-        )}
-
         {outfit.searches.length > 0 && (
-          <div className="mt-8">
-            <p className="text-sm font-medium">See more on Pinterest</p>
-            <div className="mt-2 flex flex-wrap gap-2">
+          <section className="mt-10">
+            <h2 className="text-xl font-semibold">More inspiration</h2>
+            <div className="mt-3 flex flex-wrap gap-2">
               {outfit.searches.map((search) => (
                 <a
                   key={search}
@@ -157,19 +158,34 @@ export default function SavedLook() {
                 </a>
               ))}
             </div>
-          </div>
+          </section>
+        )}
+
+        {outfit.items.length > 0 && (
+          <details className="mt-10 rounded-lg p-4" style={{ border: `1px solid ${hairline}` }}>
+            <summary className="cursor-pointer font-semibold">
+              Full checklist ({outfit.items.length})
+            </summary>
+            <ul className="mt-3 list-disc space-y-1 pl-5">
+              {outfit.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </details>
         )}
 
         <div className="mt-10 flex flex-wrap items-center gap-4">
-          <Link
-            href={`/results?${rebuild}`}
-            className="rounded-full border-2 px-4 py-2 font-medium"
-            style={{ borderColor: outfit.accent, color: outfit.accent }}
-          >
-            ↻ Rebuild this look
-          </Link>
+          {rebuildHref && (
+            <Link
+              href={rebuildHref}
+              className="rounded-full border-2 px-4 py-2 font-medium"
+              style={{ borderColor: outfit.accent, color: outfit.accent }}
+            >
+              ↻ Rebuild this look
+            </Link>
+          )}
           <Link href="/" className="underline">
-            New event
+            Start something new
           </Link>
         </div>
       </main>
