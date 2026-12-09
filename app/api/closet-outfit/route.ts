@@ -13,7 +13,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Bad request" }, { status: 400 });
   }
 
-  const text = (value: unknown) => (typeof value === "string" ? value.slice(0, 200) : undefined);
+  const text = (value: unknown, max = 200) =>
+    typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
 
   const closet: ClosetPiece[] = (Array.isArray(body.closet) ? body.closet : [])
     .filter(
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
       name: p.name.slice(0, 80),
       slot: p.slot,
       color: p.color,
-      tags: Array.isArray(p.tags) ? p.tags.filter((t) => typeof t === "string").slice(0, 8) : [],
+      tags: Array.isArray(p.tags) ? p.tags.filter((t: unknown) => typeof t === "string").slice(0, 8) : [],
     }));
 
   if (closet.length === 0) {
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
     city,
     style: text(body.style),
     vibe: text(body.vibe),
+    idea: text(body.idea, 300),
     attempt: Number(body.attempt) || 0,
     weather,
     closet,

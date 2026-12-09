@@ -179,6 +179,26 @@ export default function Home() {
           />
         </label>
 
+        <label className="flex flex-col gap-1">
+          <span className="font-medium">
+            Have an outfit idea? <span className="text-sm font-normal text-gray-500">(optional)</span>
+          </span>
+          <textarea
+            name="idea"
+            rows={3}
+            maxLength={300}
+            placeholder={
+              mode === "event"
+                ? "e.g. Persephone in Hadestown: green velvet, gold leaf jewelry, combat boots"
+                : "e.g. Dark academia: brown cardigan, white collared shirt, loafers"
+            }
+            className={inputStyle}
+          />
+          <span className="text-xs text-gray-500">
+            Describe a character, a look, or pieces you&apos;ve already pictured, and Vibe Check will build around it.
+          </span>
+        </label>
+
         {mode === "everyday" && (
           <label className="flex items-start gap-3 rounded-lg border border-gray-400 p-3">
             <input

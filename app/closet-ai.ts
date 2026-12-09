@@ -19,13 +19,14 @@ type ClosetRequest = {
   city?: string;
   style?: string;
   vibe?: string;
+  idea?: string;
   attempt?: number;
   weather: Weather | null;
   closet: ClosetPiece[];
 };
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
-const DEFAULT_COLORS = { background: "#FAF7F2", text: "#2D2D2D", accent: "#8B5E3C" };
+export const DEFAULT_COLORS = { background: "#FAF7F2", text: "#2D2D2D", accent: "#8B5E3C" };
 
 // ---------- Schemas ----------
 
@@ -75,7 +76,7 @@ const geminiSchema: Schema = {
 
 // ---------- Cleaning up a look ----------
 
-function cleanLook(ids: string[], byId: Map<string, ClosetPiece>): string[] {
+export function cleanLook(ids: string[], byId: Map<string, ClosetPiece>): string[] {
   const seen = new Set<string>();
   const counts: Partial<Record<Slot, number>> = {};
   const kept: string[] = [];
@@ -96,7 +97,7 @@ function cleanLook(ids: string[], byId: Map<string, ClosetPiece>): string[] {
 
 // ---------- Backup stylist (no AI) ----------
 
-function backupLooks(closet: ClosetPiece[], weather: Weather | null, attempt: number): ClosetLook[] {
+export function backupLooks(closet: ClosetPiece[], weather: Weather | null, attempt: number): ClosetLook[] {
   const cold = weather ? weather.high < 60 : false;
   const hot = weather ? weather.high >= 80 : false;
   const rainy = (weather?.rainChance ?? 0) >= 50;
@@ -133,7 +134,13 @@ function backupLooks(closet: ClosetPiece[], weather: Weather | null, attempt: nu
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const weatherNote = cold ? "layered for the cold" : hot ? "kept light for the heat" : rainy ? "ready for rain" : "easy for the day";
+    const weatherNote = cold
+      ? "layered for the cold"
+      : hot
+        ? "kept light for the heat"
+        : rainy
+          ? "ready for rain"
+          : "easy for the day";
     looks.push({ pieceIds: ids, reason: `A simple combo from your closet, ${weatherNote}.` });
   }
 
@@ -157,6 +164,13 @@ function buildPrompt(req: ClosetRequest, shortIds: string[]): string {
     ? `This is attempt #${req.attempt + 1}. Choose noticeably different combinations than usual.`
     : "";
 
+  const ideaText = req.idea
+    ? `The user has an outfit idea to build around:
+"${req.idea}"
+Pick the closet pieces that best match it. If the closet can't fully match the idea,
+get as close as possible and mention in the reason what's missing or what you substituted.`
+    : "";
+
   return `You are a personal stylist choosing everyday outfits ONLY from the user's closet below.
 
 Day: ${req.name || "Casual day"}
@@ -166,6 +180,7 @@ Weather: ${weatherText}
 Clothing style: ${req.style || "No preference"}
 Personal vibe: ${req.vibe || "none given"}
 ${attemptText}
+${ideaText}
 
 Closet (id | type | name | color | tags):
 ${lines}

@@ -1,13 +1,9 @@
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { Type, type Schema } from "@google/genai";
+import { askAI } from "./ai";
 import { fonts, defaultTheme, type Theme, type Wardrobe } from "./themes";
-import type { Weather } from "./weather";
 import { fixWardrobe } from "./color-names";
+import type { Weather } from "./weather";
 
-const GROQ_MODEL = "openai/gpt-oss-120b";
-const GEMINI_MODEL = "gemini-3.8-flash";
-const TIME_LIMIT_MS = 20000;
-
-const gemini = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const cache = new Map<string, Theme>();
 
 type EventInfo = {
@@ -18,6 +14,7 @@ type EventInfo = {
   venue?: string;
   style?: string;
   vibe?: string;
+  idea?: string;
   weather?: Weather | null;
   attempt?: number;
 };
@@ -33,7 +30,10 @@ type RawTheme = {
   wardrobe: Wardrobe;
 };
 
-// ---------- The prompt (shared by both AI services) ----------
+const HEX = /^#[0-9a-fA-F]{6}$/;
+const SLOTS: (keyof Wardrobe)[] = ["tops", "bottoms", "outerwear", "shoes", "accessories"];
+
+// ---------- The prompt ----------
 
 function buildPrompt(event: EventInfo): string {
   const weatherText = event.weather
@@ -46,6 +46,15 @@ function buildPrompt(event: EventInfo): string {
     ? `This is attempt #${event.attempt + 1}. Give a noticeably different take, with a new palette and different pieces.`
     : "";
 
+  const ideaText = event.idea
+    ? `The user already has an outfit idea in mind, so build on it instead of starting from scratch:
+"${event.idea}"
+Keep the key pieces, colors, and references they described, include those pieces among the wardrobe options,
+and expand the idea with pieces that complete it. If they reference a character, performer, or show,
+draw on that character's signature look while still fitting the event and the weather.
+If their idea sets the colors, the palette should follow it.`
+    : "";
+
   return `You are a fashion stylist creating an outfit theme for this event:
 Event type: ${event.type}
 Event name: ${event.name}
@@ -56,6 +65,8 @@ Clothing style: ${event.style}
 Personal vibe: ${event.vibe || "none given"}
 Weather: ${weatherText}
 ${attemptText}
+${ideaText}
+
 If the venue is outdoors, the outfit must suit the weather. If it's indoors,
 still plan for getting there, like a coat or umbrella when needed.
 The wardrobe options should all mix and match with each other and fit the palette,
@@ -81,9 +92,6 @@ Return:
 }
 
 // ---------- Checking the AI's answer ----------
-
-const HEX = /^#[0-9a-fA-F]{6}$/;
-const SLOTS: (keyof Wardrobe)[] = ["tops", "bottoms", "outerwear", "shoes", "accessories"];
 
 function toTheme(data: unknown): Theme {
   const raw = data as RawTheme;
@@ -114,7 +122,7 @@ function toTheme(data: unknown): Theme {
   };
 }
 
-// ---------- Groq ----------
+// ---------- Schemas ----------
 
 const pieceJson = {
   type: "array",
@@ -156,34 +164,7 @@ const groqSchema = {
   additionalProperties: false,
 };
 
-async function askGroq(prompt: string): Promise<unknown> {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: GROQ_MODEL,
-      messages: [{ role: "user", content: prompt }],
-      reasoning_effort: "low",
-      response_format: {
-        type: "json_schema",
-        json_schema: { name: "outfit_theme", strict: true, schema: groqSchema },
-      },
-    }),
-    signal: AbortSignal.timeout(TIME_LIMIT_MS),
-  });
-
-  if (!res.ok) throw new Error(`Groq error ${res.status}: ${await res.text()}`);
-
-  const data = await res.json();
-  return JSON.parse(data.choices[0].message.content);
-}
-
-// ---------- Gemini ----------
-
-const pieceList = {
+const pieceList: Schema = {
   type: Type.ARRAY,
   items: {
     type: Type.OBJECT,
@@ -195,7 +176,7 @@ const pieceList = {
   },
 };
 
-const geminiSchema = {
+const geminiSchema: Schema = {
   type: Type.OBJECT,
   properties: {
     background: { type: Type.STRING },
@@ -220,31 +201,6 @@ const geminiSchema = {
   required: ["background", "text", "accent", "palette", "font", "items", "searches", "wardrobe"],
 };
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(`AI took longer than ${ms / 1000} seconds`)), ms)
-    ),
-  ]);
-}
-
-async function askGemini(prompt: string): Promise<unknown> {
-  const response = await withTimeout(
-    gemini.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: geminiSchema,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    }),
-    TIME_LIMIT_MS
-  );
-  return JSON.parse(response.text ?? "");
-}
-
 // ---------- What the rest of the app uses ----------
 
 export async function generateTheme(event: EventInfo): Promise<Theme> {
@@ -255,23 +211,16 @@ export async function generateTheme(event: EventInfo): Promise<Theme> {
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
-  const prompt = buildPrompt(event);
-
-  const services: { name: string; ask: (prompt: string) => Promise<unknown> }[] = [];
-  if (process.env.GROQ_API_KEY) services.push({ name: "Groq", ask: askGroq });
-  if (process.env.GEMINI_API_KEY) services.push({ name: "Gemini", ask: askGemini });
-
-  for (const service of services) {
-    try {
-      const started = Date.now();
-      const theme = toTheme(await service.ask(prompt));
-      console.log(`Theme from ${service.name} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
-      cache.set(cacheKey, theme);
-      return theme;
-    } catch (error) {
-      console.error(`${service.name} failed:`, error);
-    }
+  try {
+    const theme = await askAI(
+      buildPrompt(event),
+      { name: "outfit_theme", groq: groqSchema, gemini: geminiSchema },
+      toTheme
+    );
+    cache.set(cacheKey, theme);
+    return theme;
+  } catch (error) {
+    console.error("Theme generation failed:", error);
+    return defaultTheme;
   }
-
-  return defaultTheme;
 }

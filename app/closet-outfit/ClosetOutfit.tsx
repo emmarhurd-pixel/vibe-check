@@ -30,6 +30,7 @@ export default function ClosetOutfit() {
   const city = params.get("city") ?? "";
   const style = params.get("style") ?? "";
   const vibe = params.get("vibe") ?? "";
+  const idea = (params.get("idea") ?? "").trim().slice(0, 300);
   const plans = name.replace(/^Casual day:?\s*/, "");
 
   const [closet, setCloset] = useState<ClosetItem[] | null>(null);
@@ -56,6 +57,7 @@ export default function ClosetOutfit() {
         city,
         style,
         vibe,
+        idea,
         attempt: round,
         closet: closet.map((item) => ({
           id: item.id,
@@ -81,7 +83,7 @@ export default function ClosetOutfit() {
     return () => {
       cancelled = true;
     };
-  }, [closet, round, name, date, city, style, vibe]);
+  }, [closet, round, name, date, city, style, vibe, idea]);
 
   function newRound() {
     setResult(null);
@@ -186,6 +188,13 @@ export default function ClosetOutfit() {
           </div>
         )}
 
+        {idea && (
+          <div className="mt-6 rounded-xl p-4" style={{ border: `1px solid ${faintBorder}` }}>
+            <p className="text-[10px] uppercase tracking-[0.25em] opacity-60">Built around your idea</p>
+            <p className="mt-2 italic">&ldquo;{idea}&rdquo;</p>
+          </div>
+        )}
+
         {result.source === "backup" && (
           <p className="mt-4 text-sm opacity-80">
             The AI stylist was busy, so these picks came from our backup stylist.
@@ -212,7 +221,7 @@ export default function ClosetOutfit() {
           </div>
         )}
 
-        <div className="mt-4 rounded-lg border-2 p-4" style={{ borderColor: accent }}>
+        <div className="mt-4 rounded-xl border-2 p-4" style={{ borderColor: accent }}>
           <h2 className="text-lg font-semibold">Your outfit</h2>
           {look.reason && <p className="mt-2 text-sm italic opacity-90">{look.reason}</p>}
 
