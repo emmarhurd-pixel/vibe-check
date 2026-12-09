@@ -12,3 +12,12 @@ export function shopLinks(query: string): ShopLink[] {
 export function pinterestSearchUrl(query: string): string {
   return `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`;
 }
+
+export function mapsUrl(place: string, near?: string): string {
+  const query = near ? `${place}, ${near}` : place;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+export function infoUrl(query: string): string {
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}

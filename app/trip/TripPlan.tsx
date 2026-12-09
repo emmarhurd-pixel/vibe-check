@@ -1,19 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { getCloset, SLOTS, type ClosetItem } from "../closet";
 import { saveOutfit } from "../saved-outfits";
 import { formatDate, sortLightToDark } from "../format";
-import { shopLinks } from "../shop-links";
+import { infoUrl, mapsUrl, shopLinks } from "../shop-links";
 import type { Piece } from "../themes";
 import type { DayWeather } from "../weather";
+import type { Activity, DayAction } from "../trip-ai";
 import ColorStory from "../ColorStory";
 import LoadingLook from "../results/LoadingLook";
 
-type TripPiece = { id: string; name: string; slot: string; color: string };
-type TripDay = { date: string; weather: DayWeather | null; pieceIds: string[]; note: string };
+type TripPiece = { id: string; name: string; slot: string; color: string; tags?: string[] };
+type TripDay = {
+  date: string;
+  weather: DayWeather | null;
+  activities: Activity[];
+  pieceIds: string[];
+  note: string;
+};
 type Result = {
   background: string;
   text: string;
@@ -27,6 +34,15 @@ type Result = {
   source: "ai" | "backup";
   trimmed?: boolean;
 };
+type DayResult = {
+  activities: Activity[];
+  pieceIds: string[];
+  note: string;
+  source: "ai" | "backup";
+};
+type Draft = { title: string; time: string };
+
+const SLOT_ORDER = SLOTS.map((s) => s.key as string);
 
 const toPiece = (p: TripPiece): Piece => ({
   name: p.name,
@@ -38,6 +54,13 @@ const slotLabel = (slot: string) => SLOTS.find((s) => s.key === slot)?.label ?? 
 
 function weekday(date: string) {
   return new Date(`${date}T00:00:00`).toLocaleDateString("en-US", { weekday: "short" });
+}
+
+function formatMinutes(minutes: number) {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
 export default function TripPlan() {
@@ -54,8 +77,11 @@ export default function TripPlan() {
   const [closet, setCloset] = useState<ClosetItem[] | null>(useCloset ? null : []);
   const [round, setRound] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
+  const [days, setDays] = useState<TripDay[]>([]);
   const [failed, setFailed] = useState(false);
   const [savedDays, setSavedDays] = useState<number[]>([]);
+  const [busyDay, setBusyDay] = useState<number | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
 
   useEffect(() => {
     if (useCloset) getCloset().then(setCloset);
@@ -92,7 +118,9 @@ export default function TripPlan() {
         return res.json();
       })
       .then((data: Result) => {
-        if (!cancelled) setResult(data);
+        if (cancelled) return;
+        setResult(data);
+        setDays(data.days);
       })
       .catch((error) => {
         console.error(error);
@@ -106,8 +134,10 @@ export default function TripPlan() {
 
   function newRound() {
     setResult(null);
+    setDays([]);
     setFailed(false);
     setSavedDays([]);
+    setDrafts({});
     setRound((r) => r + 1);
   }
 
@@ -159,13 +189,20 @@ export default function TripPlan() {
   const hairline = `color-mix(in srgb, ${text} 20%, transparent)`;
   const faintBorder = `color-mix(in srgb, ${text} 25%, transparent)`;
   const palette = sortLightToDark(result.palette);
-  const byId = new Map(result.capsule.map((p) => [p.id, p]));
-  const lastDay = result.days[result.days.length - 1]?.date ?? end;
+  const lastDay = days[days.length - 1]?.date ?? end;
 
+  // Every piece a day is allowed to use: your closet, or the trip's suggested pieces
+  const pool: TripPiece[] = result.fromCloset
+    ? closet.map((item) => ({ id: item.id, name: item.name, slot: item.slot, color: item.color, tags: item.tags }))
+    : result.capsule.map((p) => ({ ...p, tags: [] }));
+  const byId = new Map(pool.map((p) => [p.id, p]));
+
+  // The packing list is whatever the current days actually use
   const wornCount = new Map<string, number>();
-  result.days.forEach((day) =>
-    day.pieceIds.forEach((id) => wornCount.set(id, (wornCount.get(id) ?? 0) + 1))
-  );
+  days.forEach((day) => day.pieceIds.forEach((id) => wornCount.set(id, (wornCount.get(id) ?? 0) + 1)));
+  const packing = pool
+    .filter((p) => wornCount.has(p.id))
+    .sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot));
 
   const dayPieces = (day: TripDay): Piece[] =>
     day.pieceIds
@@ -173,8 +210,85 @@ export default function TripPlan() {
       .filter((p): p is TripPiece => Boolean(p))
       .map(toPiece);
 
+  // ---------- Changing one day ----------
+
+  async function updateDay(index: number, action: DayAction, activities: Activity[]) {
+    const day = days[index];
+    setBusyDay(index);
+    try {
+      const res = await fetch("/api/trip/day", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          destination,
+          date: day.date,
+          weather: day.weather,
+          plans,
+          style,
+          vibe,
+          idea,
+          activities,
+          action,
+          pool: pool.map((p) => ({ ...p, tags: p.tags ?? [] })),
+        }),
+      });
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+      const data: DayResult = await res.json();
+
+      if (action.type === "swap" && data.source === "backup") {
+        window.alert("Couldn't find a replacement right now. Try again in a moment.");
+        return;
+      }
+
+      setDays((current) =>
+        current.map((d, i) =>
+          i === index
+            ? {
+                ...d,
+                activities: data.activities,
+                pieceIds: data.pieceIds.length > 0 ? data.pieceIds : d.pieceIds,
+                note: data.note || d.note,
+              }
+            : d
+        )
+      );
+      setSavedDays((s) => s.filter((n) => n !== index));
+    } catch (error) {
+      console.error(error);
+      window.alert("Couldn't update that day. Please try again.");
+    } finally {
+      setBusyDay(null);
+    }
+  }
+
+  function swapActivity(dayIndex: number, activityIndex: number) {
+    updateDay(dayIndex, { type: "swap", index: activityIndex }, days[dayIndex].activities);
+  }
+
+  function removeActivity(dayIndex: number, activityIndex: number) {
+    const remaining = days[dayIndex].activities.filter((_, j) => j !== activityIndex);
+    setDays((current) => current.map((d, i) => (i === dayIndex ? { ...d, activities: remaining } : d)));
+    updateDay(dayIndex, { type: "replan" }, remaining);
+  }
+
+  function addActivity(e: FormEvent<HTMLFormElement>, dayIndex: number) {
+    e.preventDefault();
+    const draft = drafts[dayIndex];
+    const title = draft?.title.trim();
+    if (!title) return;
+    updateDay(dayIndex, { type: "add", title, time: draft.time || undefined }, days[dayIndex].activities);
+    setDrafts((current) => ({ ...current, [dayIndex]: { title: "", time: "" } }));
+  }
+
+    function setDraft(dayIndex: number, changes: Partial<Draft>) {
+    setDrafts((current) => ({
+      ...current,
+      [dayIndex]: { ...(current[dayIndex] ?? { title: "", time: "" }), ...changes },
+    }));
+  }
+
   async function handleSave(index: number) {
-    const day = result!.days[index];
+    const day = days[index];
     try {
       await saveOutfit({
         eventName: `${destination} trip · Day ${index + 1}`,
@@ -189,7 +303,7 @@ export default function TripPlan() {
         text,
         pieces: dayPieces(day),
         palette: result!.palette,
-        items: [],
+        items: day.activities.map((a) => `${a.time ? `${a.time} · ` : ""}${a.title}`),
         searches: result!.fromCloset ? [] : [`${destination} travel outfit`],
       });
       setSavedDays((s) => [...s, index]);
@@ -199,6 +313,8 @@ export default function TripPlan() {
     }
   }
 
+  const inputClass = "rounded-lg border bg-transparent px-3 py-2 text-sm";
+
   return (
     <div className="min-h-screen" style={{ backgroundColor: background, color: text }}>
       <main className="mx-auto max-w-md p-6">
@@ -207,8 +323,7 @@ export default function TripPlan() {
           Trip to {destination}
         </h1>
         <p className="mt-2 opacity-80">
-          {formatDate(start)} to {formatDate(lastDay)} · {result.days.length} day
-          {result.days.length === 1 ? "" : "s"}
+          {formatDate(start)} to {formatDate(lastDay)} · {days.length} day{days.length === 1 ? "" : "s"}
         </p>
         {plans && <p className="mt-1 text-sm opacity-80">Plans: {plans}</p>}
         {result.trimmed && (
@@ -228,7 +343,8 @@ export default function TripPlan() {
 
         {result.source === "backup" && (
           <p className="mt-4 text-sm opacity-80">
-            The AI stylist was busy, so this plan came from our backup stylist.
+            The AI stylist was busy, so this plan came from our backup stylist. Add activities to each day
+            below and the outfits will update.
           </p>
         )}
 
@@ -250,14 +366,14 @@ export default function TripPlan() {
         {/* Packing list */}
         <section className="mt-8 rounded-xl border-2 p-4" style={{ borderColor: accent }}>
           <h2 className="text-lg font-semibold">
-            Pack these {result.capsule.length} piece{result.capsule.length === 1 ? "" : "s"}
+            Pack these {packing.length} piece{packing.length === 1 ? "" : "s"}
           </h2>
           <p className="mt-1 text-sm opacity-80">
             {result.fromCloset ? "All from your closet." : "Suggested pieces that remix across the trip."}
           </p>
 
           {SLOTS.map((s) => {
-            const inSlot = result.capsule.filter((p) => p.slot === s.key);
+            const inSlot = packing.filter((p) => p.slot === s.key);
             if (inSlot.length === 0) return null;
             return (
               <div key={s.key} className="mt-4">
@@ -325,11 +441,20 @@ export default function TripPlan() {
         <section className="mt-10">
           <h2 className="text-xl font-semibold">Day by day</h2>
           <div className="mt-4 flex flex-col gap-4">
-            {result.days.map((day, i) => {
+            {days.map((day, i) => {
               const pieces = dayPieces(day);
               const w = day.weather;
+              const busy = busyDay === i;
+              const anyBusy = busyDay !== null;
+              const draft = drafts[i] ?? { title: "", time: "" };
+
               return (
-                <article key={day.date} className="rounded-xl p-4" style={{ border: `1px solid ${hairline}` }}>
+                <article
+                  key={day.date}
+                  className={`rounded-xl p-4 transition-opacity ${busy ? "opacity-60" : ""}`}
+                  style={{ border: `1px solid ${hairline}` }}
+                  aria-busy={busy}
+                >
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <h3 className="font-semibold" style={{ color: accent }}>
                       Day {i + 1} · {weekday(day.date)} {formatDate(day.date)}
@@ -345,7 +470,107 @@ export default function TripPlan() {
                       </span>
                     )}
                   </div>
+                  {busy && <p className="mt-2 text-sm font-medium">Updating this day...</p>}
 
+                  {/* The plan */}
+                  <p className="mt-4 text-[10px] uppercase tracking-[0.25em] opacity-60">The plan</p>
+                  {day.activities.length === 0 ? (
+                    <p className="mt-2 text-sm opacity-70">No activities yet. Add your own below.</p>
+                  ) : (
+                    <ul className="mt-2 space-y-2">
+                      {day.activities.map((a, j) => (
+                        <li
+                          key={`${a.time}-${a.title}`}
+                          className="rounded-lg p-3"
+                          style={{ border: `1px solid ${faintBorder}` }}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex-1">
+                              <p className="text-sm">
+                                {a.time && <span className="font-semibold">{a.time} · </span>}
+                                {a.title}
+                              </p>
+                              <p className="mt-0.5 text-xs opacity-70">
+                                {formatMinutes(a.minutes)} · {a.dress}
+                                {a.outdoors ? " · outdoors" : ""}
+                              </p>
+                              {a.note && <p className="mt-1 text-xs opacity-80">{a.note}</p>}
+                              <p className="mt-1 flex gap-3 text-xs">
+                                <a
+                                  href={mapsUrl(a.place, destination)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="underline"
+                                  style={{ color: accent }}
+                                >
+                                  Map ↗
+                                </a>
+                                <a
+                                  href={infoUrl(`${a.title} ${destination}`)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="underline"
+                                  style={{ color: accent }}
+                                >
+                                  Info ↗
+                                </a>
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 flex-col items-end gap-1 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => swapActivity(i, j)}
+                                disabled={anyBusy}
+                                className="underline disabled:opacity-40"
+                              >
+                                Swap
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeActivity(i, j)}
+                                disabled={anyBusy}
+                                aria-label={`Remove ${a.title}`}
+                                className="underline opacity-70 disabled:opacity-40"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <form onSubmit={(e) => addActivity(e, i)} className="mt-3 flex flex-wrap gap-2">
+                    <input
+                      value={draft.title}
+                      onChange={(e) => setDraft(i, { title: e.target.value })}
+                      placeholder="Add your own, e.g. Fado show"
+                      maxLength={80}
+                      aria-label={`Add an activity to day ${i + 1}`}
+                      className={`${inputClass} min-w-0 flex-1`}
+                      style={{ borderColor: faintBorder }}
+                    />
+                    <input
+                      type="time"
+                      value={draft.time}
+                      onChange={(e) => setDraft(i, { time: e.target.value })}
+                      aria-label="Time (optional)"
+                      className={inputClass}
+                      style={{ borderColor: faintBorder }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={anyBusy || !draft.title.trim()}
+                      className="rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-40"
+                      style={{ backgroundColor: accent, color: background }}
+                    >
+                      Add
+                    </button>
+                  </form>
+
+                  {/* The outfit */}
+                  <p className="mt-5 text-[10px] uppercase tracking-[0.25em] opacity-60">The outfit</p>
                   {day.note && <p className="mt-2 text-sm italic opacity-90">{day.note}</p>}
 
                   {pieces.length > 0 ? (
@@ -370,8 +595,8 @@ export default function TripPlan() {
                       <button
                         type="button"
                         onClick={() => handleSave(i)}
-                        disabled={savedDays.includes(i)}
-                        className="mt-4 rounded-full px-4 py-1.5 text-sm font-semibold"
+                        disabled={savedDays.includes(i) || anyBusy}
+                        className="mt-4 rounded-full px-4 py-1.5 text-sm font-semibold disabled:opacity-60"
                         style={{ backgroundColor: accent, color: background }}
                       >
                         {savedDays.includes(i) ? "Saved ✓" : "Save this day"}
@@ -393,10 +618,11 @@ export default function TripPlan() {
           <button
             type="button"
             onClick={newRound}
-            className="rounded-full border-2 px-4 py-2 font-medium"
+            disabled={busyDay !== null}
+            className="rounded-full border-2 px-4 py-2 font-medium disabled:opacity-40"
             style={{ borderColor: accent, color: accent }}
           >
-            ↻ Shuffle
+            ↻ Shuffle the whole trip
           </button>
           {result.fromCloset && (
             <Link href="/closet" className="underline">
