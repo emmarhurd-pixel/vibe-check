@@ -6,8 +6,11 @@ import Link from "next/link";
 import { supabase } from "../supabase";
 import { countDeviceOutfits, moveDeviceOutfitsToAccount } from "../saved-outfits";
 import { countDeviceCloset, moveDeviceClosetToAccount } from "../closet";
+import { countDeviceTrips, moveDeviceTripsToAccount } from "../saved-trips";
 
 const inputStyle = "rounded-lg border border-gray-400 bg-transparent p-3";
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 export default function LoginPage() {
   const router = useRouter();
@@ -42,16 +45,19 @@ export default function LoginPage() {
 
     const outfitCount = countDeviceOutfits();
     const closetCount = countDeviceCloset();
+    const tripCount = countDeviceTrips();
 
-    if (outfitCount + closetCount > 0) {
+    if (outfitCount + closetCount + tripCount > 0) {
       const parts: string[] = [];
-      if (outfitCount > 0) parts.push(`${outfitCount} outfit${outfitCount === 1 ? "" : "s"}`);
-      if (closetCount > 0) parts.push(`${closetCount} closet piece${closetCount === 1 ? "" : "s"}`);
+      if (outfitCount > 0) parts.push(plural(outfitCount, "outfit"));
+      if (closetCount > 0) parts.push(plural(closetCount, "closet piece"));
+      if (tripCount > 0) parts.push(plural(tripCount, "trip"));
 
-      if (window.confirm(`Move the ${parts.join(" and ")} saved on this device into your account?`)) {
+      if (window.confirm(`Move the ${parts.join(", ")} saved on this device into your account?`)) {
         try {
           await moveDeviceOutfitsToAccount();
           await moveDeviceClosetToAccount();
+          await moveDeviceTripsToAccount();
         } catch (moveError) {
           console.error(moveError);
           window.alert("Some items couldn't be moved. They're still saved on this device.");
@@ -68,7 +74,7 @@ export default function LoginPage() {
         {mode === "signin" ? "Sign in" : "Create an account"}
       </h1>
       <p className="mt-2 text-sm text-gray-500">
-        Save your outfits and closet to your account and see them on any device.
+        Save your outfits, closet, and trips to your account and see them on any device.
       </p>
 
       <form onSubmit={handleSubmit} className="mt-8 flex flex-col gap-4">

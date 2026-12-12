@@ -332,9 +332,12 @@ export default function Home() {
         </button>
       </Form>
 
-      <div className="mt-6 flex flex-wrap gap-6 text-sm">
+            <div className="mt-6 flex flex-wrap gap-6 text-sm">
         <Link href="/outfits" className="underline">
           My saved outfits →
+        </Link>
+        <Link href="/trips" className="underline">
+          My trips →
         </Link>
         <Link href="/closet" className="underline">
           My closet →
