@@ -5,6 +5,7 @@ import Link from "next/link";
 import { getCloset, SLOTS, type ClosetItem } from "../closet";
 import { saveOutfit } from "../saved-outfits";
 import { saveTrip, type SavedTrip } from "../saved-trips";
+import { buildPrepTasks, newPrep, type PrepState } from "../prep-list";
 import { formatDate, uniquePieceColors } from "../format";
 import { infoUrl, mapsUrl, shopLinks } from "../shop-links";
 import { colorFromName } from "../color-names";
@@ -13,6 +14,7 @@ import type { DayWeather } from "../weather";
 import type { Activity, DayAction, DressLevel } from "../trip-ai";
 import ColorStory from "../ColorStory";
 import LoadingLook from "../results/LoadingLook";
+import PrepChecklist from "./PrepChecklist";
 
 export type TripRequest = {
   destination: string;
@@ -167,6 +169,8 @@ export default function TripView({ request, initial }: Props) {
   const [tripSaved, setTripSaved] = useState(Boolean(initial));
   const [savingTrip, setSavingTrip] = useState(false);
 
+  const [prep, setPrep] = useState<PrepState>(() => initial?.checklist ?? newPrep());
+
   useEffect(() => {
     if (useCloset) getCloset().then(setCloset);
   }, [useCloset]);
@@ -307,6 +311,10 @@ export default function TripView({ request, initial }: Props) {
     .filter((p) => wornCount.has(p.id))
     .sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot));
 
+  // Closet pieces are already yours; anything else might still need buying
+  const isClosetPiece = (p: TripPiece) =>
+    result.fromCloset && !p.id.startsWith("own-") && !p.id.startsWith("new-");
+
   const dayTripPieces = (day: TripDay): TripPiece[] =>
     day.pieceIds
       .map((id) => byId.get(id))
@@ -318,10 +326,21 @@ export default function TripView({ request, initial }: Props) {
   // Every outfit of the trip, so colors worn more often take up more of the color story
   const everythingWorn = days.flatMap(dayPieces);
 
+  // The prep checklist is rebuilt from the trip as it is right now
+  const prepTasks = buildPrepTasks({
+    start: firstDay,
+    days,
+    packing: packing.map((p) => ({ id: p.id, name: p.name, needsGetting: !isClosetPiece(p) })),
+    dayOneOutfit: days[0] ? dayTripPieces(days[0]).map((p) => p.name) : [],
+    extras: result.extras,
+    fromCloset: result.fromCloset,
+    createdOn: prep.createdOn,
+  });
+
   // ---------- Saving the whole trip ----------
 
-  async function handleSaveTrip() {
-    setSavingTrip(true);
+  async function handleSaveTrip(checklist: PrepState = prep, quiet = false) {
+    if (!quiet) setSavingTrip(true);
     try {
       const used = new Set(days.flatMap((d) => d.pieceIds));
       const extraIds = new Set(extraPieces.map((p) => p.id));
@@ -346,6 +365,7 @@ export default function TripView({ request, initial }: Props) {
           extras: result!.extras,
           pieces,
           days,
+          checklist,
         },
         savedTripId ?? undefined
       );
@@ -353,9 +373,20 @@ export default function TripView({ request, initial }: Props) {
       setTripSaved(true);
     } catch (error) {
       console.error(error);
-      window.alert("Couldn't save this trip. Please try again.");
+      setTripSaved(false);
+      if (!quiet) window.alert("Couldn't save this trip. Please try again.");
     } finally {
-      setSavingTrip(false);
+      if (!quiet) setSavingTrip(false);
+    }
+  }
+
+  // Checking off a task on a trip that's already saved saves it right away
+  function updatePrep(next: PrepState) {
+    setPrep(next);
+    if (savedTripId && tripSaved) {
+      handleSaveTrip(next, true);
+    } else {
+      setTripSaved(false);
     }
   }
 
@@ -641,7 +672,7 @@ export default function TripView({ request, initial }: Props) {
             <div className="mt-4 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={handleSaveTrip}
+                onClick={() => handleSaveTrip()}
                 disabled={savingTrip || tripSaved || anyBusy}
                 className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-60"
                 style={{ backgroundColor: accent, color: background }}
@@ -695,7 +726,6 @@ export default function TripView({ request, initial }: Props) {
                     <ul className="mt-2 space-y-2 text-sm">
                       {inSlot.map((piece) => {
                         const count = wornCount.get(piece.id) ?? 0;
-                        const isClosetPiece = result.fromCloset && !piece.id.startsWith("own-");
                         return (
                           <li key={piece.id} className="flex items-start gap-3">
                             <span
@@ -709,7 +739,7 @@ export default function TripView({ request, initial }: Props) {
                                   · worn {count} day{count === 1 ? "" : "s"}
                                 </span>
                               </p>
-                              {!isClosetPiece && (
+                              {!isClosetPiece(piece) && (
                                 <p className="mt-0.5 flex flex-wrap gap-x-3 text-xs">
                                   {shopLinks(piece.name).map((link) => (
                                     <a
@@ -753,9 +783,20 @@ export default function TripView({ request, initial }: Props) {
             </section>
           </aside>
 
-          {/* ---------- Right column on computers: the days ---------- */}
+          {/* ---------- Right column on computers: prep checklist + the days ---------- */}
           <section className="mt-10 lg:mt-0">
-            <h2 className="text-xl font-semibold">Day by day</h2>
+            <PrepChecklist
+              tasks={prepTasks}
+              prep={prep}
+              onChange={updatePrep}
+              start={firstDay}
+              end={lastDay}
+              accent={accent}
+              text={text}
+              background={background}
+            />
+
+            <h2 className="mt-10 text-xl font-semibold">Day by day</h2>
             <div className="mt-4 grid gap-4 xl:grid-cols-2">
               {days.map((day, i) => {
                 const tripPieces = dayTripPieces(day);

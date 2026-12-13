@@ -1,5 +1,6 @@
 import type { DayWeather } from "./weather";
 import type { Activity } from "./trip-ai";
+import { normalizePrep, todayString, type PrepState } from "./prep-list";
 import { supabase } from "./supabase";
 
 export type TripPieceData = { id: string; name: string; slot: string; color: string };
@@ -30,6 +31,7 @@ export type SavedTrip = {
   extras: string[];
   pieces: TripPieceData[];
   days: TripDayData[];
+  checklist: PrepState;
 };
 
 export type NewTrip = Omit<SavedTrip, "id" | "savedAt">;
@@ -52,6 +54,7 @@ type TripRow = {
   extras: string[] | null;
   pieces: TripPieceData[] | null;
   days: TripDayData[] | null;
+  checklist: unknown;
 };
 
 const STORAGE_KEY = "saved-trips";
@@ -62,7 +65,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function readDevice(): SavedTrip[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const trips: SavedTrip[] = raw ? JSON.parse(raw) : [];
+    // Trips saved before the checklist existed get an empty one
+    return trips.map((trip) => ({
+      ...trip,
+      checklist: normalizePrep(trip.checklist, trip.savedAt?.slice(0, 10) || todayString()),
+    }));
   } catch {
     return [];
   }
@@ -105,6 +113,7 @@ function toRow(trip: NewTrip) {
     extras: trip.extras,
     pieces: trip.pieces,
     days: trip.days,
+    checklist: trip.checklist,
   };
 }
 
@@ -127,6 +136,7 @@ function fromRow(row: TripRow): SavedTrip {
     extras: row.extras ?? [],
     pieces: row.pieces ?? [],
     days: row.days ?? [],
+    checklist: normalizePrep(row.checklist, row.saved_at.slice(0, 10)),
   };
 }
 
